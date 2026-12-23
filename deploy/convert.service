@@ -1,0 +1,52 @@
+# convert.service: how the system starts the converting program on
+# convert1 and keeps it running. Installed as
+# /etc/systemd/system/convert.service by scripts/install-system-files.sh.
+# It holds no secret.
+
+[Unit]
+Description=convert: converts a phone's video into one MP4 that every browser plays
+# The program listens on the private network's address, so it starts after
+# that network is up.
+Wants=network-online.target
+After=network-online.target wg-quick@wg0.service
+
+[Service]
+# The program runs as the user convert, who owns the code and the folder
+# of the uploads and nothing else.
+User=convert
+WorkingDirectory=/opt/convert/convertsoftware
+ExecStart=/usr/bin/node --env-file=network/convert.env src/server.js
+# A program that ends is started again five seconds later. It finds the
+# uploads that lie in its folder again.
+Restart=always
+RestartSec=5
+# The folder of the uploads: the system makes /var/lib/convert, owned by
+# the user convert, and it is the one place that the program can write.
+StateDirectory=convert
+StateDirectoryMode=0700
+# The most it may take of the machine: three gigabytes of memory and none
+# of the swap, and 256 tasks. The machine has 3.8 GB. The three are not
+# measured: the set-up's step that times one conversion prints how much
+# the conversion took, and this number follows it.
+MemoryMax=3G
+MemorySwapMax=0
+TasksMax=256
+# When the system ends ffmpeg for taking too much memory, the program goes
+# on running and only that video fails. Without this line the system
+# would stop the whole program for it.
+OOMPolicy=continue
+# The program sees the system's folders as read-only, sees no home folder
+# and no device, has a /tmp of its own, and can gain no right that the
+# user convert has not.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# It may talk to the masterpod's three servers and to nothing else,
+# whatever a video does to it.
+IPAddressDeny=any
+IPAddressAllow=10.11.0.11 10.11.0.12 10.11.0.13
+
+[Install]
+WantedBy=multi-user.target

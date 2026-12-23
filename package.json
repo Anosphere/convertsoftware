@@ -1,0 +1,16 @@
+{
+  "name": "convertsoftware",
+  "version": "0.1.0",
+  "description": "The converting program: takes a phone's video file in parts and converts it with ffmpeg into one MP4 that every browser plays",
+  "private": true,
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "Apache-2.0"
+}
