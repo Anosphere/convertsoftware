@@ -15,6 +15,14 @@ encrypts the video and its still picture, unless they belong to a post
 on a business site, whose posts are not encrypted. Then it has this
 program delete everything of the upload.
 
+It has a second job: pictures from a video that is converted already.
+When a member shares a video keeper with other members, the masterpod
+has six pictures of that video checked first. It decrypts the keeper's
+video, which this program converted when the keeper was saved, and
+passes it on in parts, marked as converted. The program then converts
+nothing: it reads what the file is, takes the pictures from it as it
+is, and deletes the file as soon as they are taken.
+
 Why it stands alone. Opening a video that a stranger sent is the risky
 step: a decoder is a large program, and here it reads bytes that a
 stranger chose. So that step has a machine of its own, with one job.
@@ -28,8 +36,11 @@ masterpod's servers are spared.
 What lies on this machine. A phone's file lies on its disk, not
 encrypted, from its first part until it is converted or refused, and
 the converted video and the pictures until the masterpod has fetched
-them and asked for the delete. That is minutes. An upload that nothing
-has asked about for 24 hours is deleted by the program itself.
+them and asked for the delete. That is minutes. A video that came as
+converted lies there, not encrypted, from its first part until its
+pictures are taken, and the pictures until the masterpod has fetched
+them and asked for the delete. An upload that nothing has asked about
+for 24 hours is deleted by the program itself.
 
 What it does with a video:
 
@@ -62,8 +73,13 @@ What it does with a video:
   pictures. Where no picture comes at a named moment even so, the still
   picture is taken from the first second, as when none is named: a named
   moment never makes a conversion fail.
-- One video is converted at a time; the others wait. A conversion that
-  runs for thirty minutes is ended.
+- A file that came as converted is not converted: ffprobe reads what it
+  is, by the same rules, and the pictures are taken from the file as it
+  is, by the same rules. The file is deleted as soon as the pictures are
+  taken, and the program hands out no byte of it.
+- One video is converted at a time; the others wait, and so does a file
+  whose pictures are taken. A conversion that runs for thirty minutes is
+  ended.
 - A new upload is refused as `full` when forty are inside, or when the
   disk could not hold it beside the ones that are inside.
 - Before it listens, the program converts one second of video that it
@@ -98,7 +114,7 @@ done by ffmpeg 8 and ffprobe, as Ubuntu's own package installs them.
 
 | Route | Who may call it | What it does |
 | --- | --- | --- |
-| `POST /add-part` | whoever reaches the port: on `convert1` the masterpod's three servers alone | Takes one part of a phone's file. |
+| `POST /add-part` | whoever reaches the port: on `convert1` the masterpod's three servers alone | Takes one part of a phone's file, or of a video that is converted already. |
 | `GET /state` | the same | Says where an upload stands, and for a converted video what it is. |
 | `GET /converted` | the same | Hands out a byte range of the converted video. |
 | `GET /picture` | the same | Hands out one picture, a JPEG. |
@@ -108,7 +124,7 @@ done by ffmpeg 8 and ffprobe, as Ubuntu's own package installs them.
 The requests and the answers:
 
 ```text
-POST /add-part?upload=<64 hex>&at=<byte>&of=<bytes>&pictures=<1 to 6>&still=<milliseconds>
+POST /add-part?upload=<64 hex>&at=<byte>&of=<bytes>&pictures=<1 to 6>&still=<milliseconds>&converted=1
      body: one part of the phone's file, as bytes
      upload   the upload's 32 random bytes
      at       the byte of the file at which this part begins
@@ -117,10 +133,14 @@ POST /add-part?upload=<64 hex>&at=<byte>&of=<bytes>&pictures=<1 to 6>&still=<mil
      still    the moment of the still picture, in thousandths of a second
               from the video's start, 0 to 301000; left out when the
               still picture comes from the first second
+     converted  1 for a file that this program converted before: it is
+              not converted again, and the pictures are taken from it as
+              it is; left out for a phone's file. Any other value is
+              answered 400
 
 200 { "received": <bytes> }                        how many bytes of the file have arrived
 409 { "error": "wrong place", "received": <bytes> } the part does not begin where the file ends
-409 { "error": "another file" }                    the upload is known with another length, number of pictures or moment of the still picture
+409 { "error": "another file" }                    the upload is known with another length, number of pictures or moment of the still picture, or as the other kind of file
 507 { "error": "full" }                            no room for one more upload
 
 GET /state?upload=<64 hex>
@@ -134,7 +154,8 @@ GET /state?upload=<64 hex>
 
 GET /converted?upload=<64 hex>      with the header Range: bytes=<first>-<last>
 206 that byte range of the converted video
-409 { "error": "not converted" }    416 for a range that the file has not
+409 { "error": "not converted" }    also for a file that came as converted, of which no byte is handed out
+416 for a range that the file has not
 
 GET /picture?upload=<64 hex>&number=<1 to 6>
 200 the picture, Content-Type: image/jpeg
@@ -154,7 +175,7 @@ GET /health
 | `receiving` | parts are arriving |
 | `waiting` | the file is whole and waits for its turn |
 | `converting` | ffmpeg is at work on it |
-| `done` | the converted video and the pictures can be fetched |
+| `done` | the converted video and the pictures can be fetched; for a file that came as converted, the pictures |
 | `refused` | the file is no video that is converted, or the video is too long |
 | `failed` | the conversion failed in a way of its own |
 
