@@ -51,11 +51,17 @@ What it does with a video:
 - Nothing else that the phone wrote into its file is carried over: not
   where the video was filmed, by what, or when.
 - The pictures are taken from the converted video, as JPEGs with the
-  longer side at 720 pixels or less: the still picture from the first
-  second, and, when more are asked for, the others from moments that the
-  program picks by chance. A moment in the video's last instant can lie
-  behind its last picture, where the sound runs a little longer: it is
-  moved back until a picture comes.
+  longer side at 720 pixels or less: the still picture from the moment
+  that the masterpod names with the upload, which is the moment that a
+  member chose for a video keeper, or from the first second when it
+  names none; and, when more are asked for, the others from moments that
+  the program picks by chance. A moment in the video's last instant can
+  lie behind its last picture, where the sound runs a little longer: it
+  is moved back until a picture comes. A named moment behind the end of
+  the video's pictures is taken as that end, so it gives one of the last
+  pictures. Where no picture comes at a named moment even so, the still
+  picture is taken from the first second, as when none is named: a named
+  moment never makes a conversion fail.
 - One video is converted at a time; the others wait. A conversion that
   runs for thirty minutes is ended.
 - A new upload is refused as `full` when forty are inside, or when the
@@ -102,16 +108,19 @@ done by ffmpeg 8 and ffprobe, as Ubuntu's own package installs them.
 The requests and the answers:
 
 ```text
-POST /add-part?upload=<64 hex>&at=<byte>&of=<bytes>&pictures=<1 to 6>
+POST /add-part?upload=<64 hex>&at=<byte>&of=<bytes>&pictures=<1 to 6>&still=<milliseconds>
      body: one part of the phone's file, as bytes
      upload   the upload's 32 random bytes
      at       the byte of the file at which this part begins
      of       how many bytes the whole file has
      pictures how many pictures are taken from the converted video
+     still    the moment of the still picture, in thousandths of a second
+              from the video's start, 0 to 301000; left out when the
+              still picture comes from the first second
 
 200 { "received": <bytes> }                        how many bytes of the file have arrived
 409 { "error": "wrong place", "received": <bytes> } the part does not begin where the file ends
-409 { "error": "another file" }                    the upload is known with another length or number of pictures
+409 { "error": "another file" }                    the upload is known with another length, number of pictures or moment of the still picture
 507 { "error": "full" }                            no room for one more upload
 
 GET /state?upload=<64 hex>

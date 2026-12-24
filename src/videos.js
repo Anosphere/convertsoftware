@@ -97,10 +97,12 @@ function count(value, max) {
 }
 
 /**
- * Reads what a file is. Resolves { seconds, width, height, kind, wide,
- * sound }: the video's length, the width and the height of its picture
- * as a player shows it, the kind of its picture, whether it is in the
- * wider range of brightness, and whether it has sound. Or { refused }:
+ * Reads what a file is. Resolves { seconds, pictureSeconds, width,
+ * height, kind, wide, sound }: the video's length, the length of its
+ * pictures alone, which can end before its sound, the width and the
+ * height of its picture as a player shows it, the kind of its picture,
+ * whether it is in the wider range of brightness, and whether it has
+ * sound. Or { refused }:
  * `not a video` for a file that is not a video of the MP4 family whose
  * picture is one of VIDEO_KINDS within MAX_SIDE pixels a side, and `too
  * long` for a video that is MAX_SECONDS seconds and a second or more.
@@ -132,8 +134,11 @@ export async function readVideo(file, job = null) {
   // A phone held upright writes the picture lying on its side, with a note of how far to turn it: 90 or 270 degrees swap the width and the height.
   const turn = Array.isArray(picture.side_data_list) ? Number(picture.side_data_list.find((data) => data?.rotation !== undefined)?.rotation ?? 0) : 0;
   const upright = Math.abs(turn) % 180 === 90;
+  // A file that does not say how long its pictures are is taken to have pictures to its end.
+  const pictures = Number(picture.duration);
   return {
     seconds,
+    pictureSeconds: Number.isFinite(pictures) && pictures > 0 ? Math.min(pictures, seconds) : seconds,
     width: upright ? height : width,
     height: upright ? width : height,
     kind: picture.codec_name,
