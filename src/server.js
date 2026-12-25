@@ -1,18 +1,22 @@
 // convertsoftware: takes a phone's video file in parts, converts it, and
-// hands the converted file and pictures taken from it back.
+// hands the converted file and pictures taken from it back. It also takes
+// the file of a video that is converted already and hands back pictures
+// taken from it, with no conversion.
 //
-//   POST /add-part?upload=<64 hex>&at=<byte>&of=<bytes>&pictures=<1 to 6>[&still=<milliseconds>]
-//        body: one part of the phone's file, as bytes
+//   POST /add-part?upload=<64 hex>&at=<byte>&of=<bytes>&pictures=<1 to 6>[&still=<milliseconds>][&converted=1]
+//        body: one part of the phone's file, as bytes; with converted=1,
+//              one part of a video that is converted already
 //        200 { received }         how many bytes of the file have arrived
 //        409 { error: "wrong place", received }   the part does not begin where the file ends
-//        409 { error: "another file" }            the upload is known with another length, number of pictures or moment of the still picture
+//        409 { error: "another file" }            the upload is known with another length, number of pictures or moment of the still picture, or as the other kind of file
 //        507 { error: "full" }    no room for one more upload
 //   GET  /state?upload=<64 hex>
 //        200 { state, received, of }, and for a converted video
 //            { ..., video: { bytes, seconds, width, height }, pictures: [bytes, ...] },
 //            and for one that is not converted { ..., reason }
 //        state is one of: receiving, waiting, converting, done, refused, failed
-//   GET  /converted?upload=<64 hex>     with a Range header: that byte range of the converted file
+//   GET  /converted?upload=<64 hex>     with a Range header: that byte range of the converted file;
+//        409 { error: "not converted" } also for a file that came converted, which is not kept
 //   GET  /picture?upload=<64 hex>&number=<1 to 6>     one picture, a JPEG
 //   POST /delete?upload=<64 hex>        200 { deleted: true }: the upload's files are gone
 //   GET  /health                        200 { status: "ok" }
@@ -21,7 +25,8 @@
 //   404 { error: "not found" }        409 { error: "not converted" }  416 for a range that the file has not
 //
 // One folder an upload under VIDEO_DIR: the phone's file from its first
-// part on, and what is converted from it. The program knows nothing of
+// part on, and what is converted from it; for a file that came converted,
+// that file until its pictures are taken, and the pictures. The program knows nothing of
 // who sent a video: an upload is named by 32 random bytes that the caller
 // made. It holds no key and no database and calls nothing.
 import { randomInt } from 'node:crypto';
@@ -53,10 +58,11 @@ const STILL_MAX = (settings.maxSeconds + 1) * 1000;
 
 /**
  * The uploads that are inside, by their id. Each is { id, dir, of,
- * pictures, still, received, state, reason, video, pictureBytes, touched,
- * busy, kill }: its folder, the length of the phone's file, how many
- * pictures are wanted, the moment of the still picture in thousandths of
- * a second when the caller named one, how many bytes have arrived, where
+ * pictures, still, converted, received, state, reason, video,
+ * pictureBytes, touched, busy, kill }: its folder, the length of the
+ * phone's file, how many pictures are wanted, the moment of the still
+ * picture in thousandths of a second when the caller named one, whether
+ * the file is a video that is converted already, how many bytes have arrived, where
  * it stands, why it was not converted, what the converted file is, the
  * pictures' lengths, when something last asked about it, whether a part
  * is being written at this moment, and how to end the process that works
@@ -121,6 +127,11 @@ async function drop(upload) {
  * is written into the upload's folder last, so that an upload whose
  * outcome is there is whole. The phone's file is deleted as soon as it is
  * converted or refused.
+ *
+ * A file that came converted is read by ffprobe in the same way and is
+ * not converted again: the pictures are taken from the file as it is, and
+ * the file is deleted as soon as they are taken, or as soon as it is
+ * refused. Nothing but the pictures is kept of it.
  */
 async function convert(upload) {
   const started = Date.now();
@@ -142,18 +153,24 @@ async function convert(upload) {
     return end('failed', { reason: 'failed' });
   }
   const unfinished = `${upload.dir}/${UNFINISHED}`;
-  const converted = await convertVideo(phone, unfinished, facts, upload);
-  if (upload.dropped) return;
-  if (!converted.ok) {
-    console.log(`convert failed: ${upload.of} bytes, ${facts.kind} ${facts.width}x${facts.height} ${facts.seconds.toFixed(1)} s, ffmpeg ${converted.failed}${converted.said ? ` ("${converted.said}")` : ''}, after ${Date.now() - started} ms`);
-    return end('failed', { reason: 'failed' });
-  }
-  // What came out is read as the phone's file was: this program believes its own ffmpeg no further than that.
-  const made = await readVideo(unfinished, upload);
-  if (upload.dropped) return;
-  if (made.refused || made.failed) {
-    console.log(`convert failed: ${upload.of} bytes, the converted file is ${made.refused ?? `unread (ffprobe ${made.failed})`}`);
-    return end('failed', { reason: 'failed' });
+  // The file that the pictures are taken from, and what it is: the converted file, or the file itself when it came converted.
+  let source = phone;
+  let made = facts;
+  if (!upload.converted) {
+    const converted = await convertVideo(phone, unfinished, facts, upload);
+    if (upload.dropped) return;
+    if (!converted.ok) {
+      console.log(`convert failed: ${upload.of} bytes, ${facts.kind} ${facts.width}x${facts.height} ${facts.seconds.toFixed(1)} s, ffmpeg ${converted.failed}${converted.said ? ` ("${converted.said}")` : ''}, after ${Date.now() - started} ms`);
+      return end('failed', { reason: 'failed' });
+    }
+    // What came out is read as the phone's file was: this program believes its own ffmpeg no further than that.
+    made = await readVideo(unfinished, upload);
+    if (upload.dropped) return;
+    if (made.refused || made.failed) {
+      console.log(`convert failed: ${upload.of} bytes, the converted file is ${made.refused ?? `unread (ffprobe ${made.failed})`}`);
+      return end('failed', { reason: 'failed' });
+    }
+    source = unfinished;
   }
   // The still picture: at the moment that the caller named, and at the end of the video's pictures when that moment lies behind it; with no moment named, at this program's own moment, which is one second into the video, or the middle of a video that is shorter than two seconds.
   const own = Math.min(1, made.seconds / 2);
@@ -162,12 +179,12 @@ async function convert(upload) {
   const pictureBytes = [];
   for (let number = 1; number <= moments.length; number += 1) {
     const out = `${upload.dir}/${pictureName(number)}`;
-    let taken = await takePicture(unfinished, out, moments[number - 1], upload);
+    let taken = await takePicture(source, out, moments[number - 1], upload);
     if (upload.dropped) return;
     // A named moment never costs a video. Where no picture comes at it, as in the last instant of a video whose pictures lie far apart, the still picture is taken at this program's own moment.
     if (!taken.ok && number === 1 && upload.still !== null) {
       console.log(`convert: no picture at the named moment, ${moments[0].toFixed(3)} s${taken.failed ? ` (ffmpeg ${taken.failed})` : ''}: the still picture comes from ${own.toFixed(3)} s`);
-      taken = await takePicture(unfinished, out, own, upload);
+      taken = await takePicture(source, out, own, upload);
       if (upload.dropped) return;
     }
     const size = taken.ok ? (await stat(out).catch(() => null))?.size ?? 0 : 0;
@@ -176,6 +193,11 @@ async function convert(upload) {
       return end('failed', { reason: 'failed' });
     }
     pictureBytes.push(size);
+  }
+  // A file that came converted: the pictures are what is kept. The file itself goes with the outcome, as a phone's file does.
+  if (upload.converted) {
+    console.log(`pictures ok: ${upload.of} bytes, ${made.kind} ${made.width}x${made.height} ${made.seconds.toFixed(1)} s, ${pictureBytes.length} pictures in ${Date.now() - started} ms, no conversion`);
+    return end('done', { video: { bytes: upload.of, seconds: Math.round(made.seconds * 1000) / 1000, width: made.width, height: made.height }, pictureBytes });
   }
   await rename(unfinished, `${upload.dir}/${CONVERTED}`);
   const bytes = (await stat(`${upload.dir}/${CONVERTED}`)).size;
@@ -209,9 +231,12 @@ async function addPart(req, res, query) {
   const pictures = whole(query.get('pictures'));
   // The moment of the still picture is named or left out: null stands for the video's first second.
   const still = query.has('still') ? whole(query.get('still')) : null;
+  // A file that is converted already is named so with converted=1, and with nothing else.
+  const converted = query.has('converted');
   const length = whole(req.headers['content-length']);
   if (!ID.test(id ?? '') || at === null || of === null || of < 1 || pictures === null || pictures < 1 || pictures > PICTURES_MAX || length === null || length < 1) return sendAndClose(req, res, 400, { error: 'bad request' });
   if (query.has('still') && (still === null || still > STILL_MAX)) return sendAndClose(req, res, 400, { error: 'bad request' });
+  if (converted && query.get('converted') !== '1') return sendAndClose(req, res, 400, { error: 'bad request' });
   if (of > settings.maxFileBytes || length > settings.maxPartBytes) return sendAndClose(req, res, 413, { error: 'too large' });
   if (at + length > of) return sendAndClose(req, res, 400, { error: 'bad request' });
   let upload = uploads.get(id);
@@ -226,13 +251,13 @@ async function addPart(req, res, query) {
       console.log(`convert full: ${Math.floor((disk.bavail * disk.bsize) / 1_048_576)} MB of the disk are free`);
       return sendAndClose(req, res, 507, { error: 'full' });
     }
-    upload = { id, dir: `${settings.videoDir}/${id}`, of, pictures, still, received: 0, state: 'receiving', reason: null, video: null, pictureBytes: null, touched: Date.now(), busy: false, kill: null, dropped: false };
+    upload = { id, dir: `${settings.videoDir}/${id}`, of, pictures, still, converted, received: 0, state: 'receiving', reason: null, video: null, pictureBytes: null, touched: Date.now(), busy: false, kill: null, dropped: false };
     uploads.set(id, upload);
     await mkdir(upload.dir, { recursive: true });
-    await writeFile(`${upload.dir}/${FACTS}`, JSON.stringify({ of, pictures, still }));
+    await writeFile(`${upload.dir}/${FACTS}`, JSON.stringify({ of, pictures, still, converted }));
   }
   upload.touched = Date.now();
-  if (upload.of !== of || upload.pictures !== pictures || upload.still !== still) return sendAndClose(req, res, 409, { error: 'another file' });
+  if (upload.of !== of || upload.pictures !== pictures || upload.still !== still || upload.converted !== converted) return sendAndClose(req, res, 409, { error: 'another file' });
   // A part that has arrived before is answered with where the file stands, and nothing is written: the caller goes on from there.
   if (upload.state !== 'receiving' || at < upload.received) return sendAndClose(req, res, 200, { received: upload.received });
   if (at > upload.received || upload.busy) return sendAndClose(req, res, 409, { error: 'wrong place', received: upload.received });
@@ -299,6 +324,8 @@ const server = http.createServer({ connectionsCheckingInterval: 1_000 }, async (
       if (number === null || number < 1 || number > upload.pictureBytes.length) return send(res, 400, { error: 'bad request' });
       return sendFile(res, 200, `${upload.dir}/${pictureName(number)}`, 'image/jpeg', 0, upload.pictureBytes[number - 1] - 1);
     }
+    // A file that came converted is not kept: there is no converted file of this program's own to hand out.
+    if (upload.converted) return send(res, 409, { error: 'not converted' });
     const size = upload.video.bytes;
     const range = rangeOf(req.headers.range, size);
     if (range === null) {
@@ -331,11 +358,12 @@ async function findUploads() {
     const dir = `${settings.videoDir}/${name}`;
     try {
       if (!ID.test(name)) throw new Error('no upload');
-      // A file that names no moment is the file of an upload with none.
-      const { of, pictures, still = null } = JSON.parse(await readFile(`${dir}/${FACTS}`, 'utf8'));
+      // A file that names no moment is the file of an upload with none, and one that does not say that its file came converted is the file of a phone's file.
+      const { of, pictures, still = null, converted = false } = JSON.parse(await readFile(`${dir}/${FACTS}`, 'utf8'));
       if (!Number.isInteger(of) || of < 1 || !Number.isInteger(pictures) || pictures < 1 || pictures > PICTURES_MAX) throw new Error('no upload');
       if (still !== null && (!Number.isInteger(still) || still < 0 || still > STILL_MAX)) throw new Error('no upload');
-      const upload = { id: name, dir, of, pictures, still, received: of, state: 'receiving', reason: null, video: null, pictureBytes: null, touched: Date.now(), busy: false, kill: null, dropped: false };
+      if (typeof converted !== 'boolean') throw new Error('no upload');
+      const upload = { id: name, dir, of, pictures, still, converted, received: of, state: 'receiving', reason: null, video: null, pictureBytes: null, touched: Date.now(), busy: false, kill: null, dropped: false };
       const outcome = await readFile(`${dir}/${OUTCOME}`, 'utf8').then(JSON.parse, () => null);
       if (outcome !== null) {
         Object.assign(upload, { state: outcome.state, reason: outcome.reason ?? null, video: outcome.video ?? null, pictureBytes: outcome.pictures ?? null });
